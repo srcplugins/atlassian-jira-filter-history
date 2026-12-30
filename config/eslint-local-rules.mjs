@@ -503,6 +503,71 @@ const busyButton = {
   },
 };
 
+// The host writes a field's `value` back after each key, from the app's last render, so a key typed
+// before the next render is lost.
+const textFields = new Set(['Textfield', 'TextArea']);
+
+const hasValue = (properties) =>
+  properties.find(
+    (property) =>
+      property.type === 'Property' &&
+      !property.computed &&
+      (property.key.name ?? property.key.value) === 'value',
+  );
+
+const uncontrolledTextField = {
+  meta: {
+    type: 'problem',
+    docs: { description: 'Refuse `value` on UI Kit text fields, which loses letters typed fast.' },
+    schema: [],
+    messages: {
+      value:
+        "A UI Kit {{name}} with `value` loses letters typed before the app's next render. Use defaultValue, read the text from a ref that onChange sets, and give the field a new key only when the app itself changes the text (Forge standards, UI and accessibility).",
+    },
+  },
+  create(context) {
+    const fields = new Map();
+    const namespaces = new Set();
+    const nameOf = (node) => {
+      if (node.type === 'JSXIdentifier' || node.type === 'Identifier') return fields.get(node.name);
+      if (node.type !== 'JSXMemberExpression' && node.type !== 'MemberExpression') return undefined;
+      return namespaces.has(node.object.name) && textFields.has(node.property.name)
+        ? node.property.name
+        : undefined;
+    };
+    return {
+      ImportDeclaration(node) {
+        if (node.source.value !== '@forge/react') return;
+        for (const specifier of node.specifiers) {
+          if (specifier.type === 'ImportNamespaceSpecifier') namespaces.add(specifier.local.name);
+          else if (specifier.type === 'ImportSpecifier' && textFields.has(specifier.imported.name))
+            fields.set(specifier.local.name, specifier.imported.name);
+        }
+      },
+      JSXOpeningElement(node) {
+        const name = nameOf(node.name);
+        if (!name) return;
+        for (const attribute of node.attributes) {
+          const found =
+            attribute.type === 'JSXSpreadAttribute'
+              ? attribute.argument.type === 'ObjectExpression' &&
+                hasValue(attribute.argument.properties)
+              : attribute.name.name === 'value' && attribute;
+          if (found) context.report({ node: found, messageId: 'value', data: { name } });
+        }
+      },
+      // createElement(Textfield, { value }), under any local name for createElement.
+      CallExpression(node) {
+        const [component, props] = node.arguments;
+        const name = component && nameOf(component);
+        if (!name || props?.type !== 'ObjectExpression') return;
+        const found = hasValue(props.properties);
+        if (found) context.report({ node: found, messageId: 'value', data: { name } });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: 'forge-local' },
   rules: {
@@ -511,5 +576,6 @@ export default {
     'strict-permission-check': strictPermissionCheck,
     'test-harness-names': testHarnessNames,
     'ui-kit-label': uiKitLabel,
+    'uncontrolled-text-field': uncontrolledTextField,
   },
 };
