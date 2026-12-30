@@ -503,6 +503,70 @@ test('a filter that keeps failing leaves the other accounts erased, and the run 
   assert.ok(storage.data.has('uses:gone-a:10001'));
 });
 
+test('erasure stops after a few filters in a row fail on failing storage, and next week tries again', async () => {
+  const storage = memoryKvs();
+  const { record } = app({ storage });
+  for (let filter = 0; filter < 6; filter++)
+    await record(event(String(10001 + filter), 1000, { actor: 'gone' }));
+  const { privacy } = privacyDouble({ gone: 'closed' });
+  const clock = { now: 0 };
+  // Storage fails from the first lease erasure takes: an outage, or throttling.
+  let down = false;
+  let failed = 0;
+  const fail = () => {
+    failed++;
+    throw Error('private storage failure');
+  };
+  const kvs = new Proxy(storage.kvs, {
+    get(target, name) {
+      if (name === 'query' || name === 'transact')
+        return (...args) => {
+          const builder = target[name](...args);
+          for (const method of ['getMany', 'execute']) {
+            const run = builder[method];
+            if (run) builder[method] = async (...more) => (down ? fail() : run(...more));
+          }
+          return builder;
+        };
+      return async (...args) => {
+        if (name === 'set' && String(args[0]).startsWith('lease:')) down = true;
+        return down ? fail() : target[name](...args);
+      };
+    },
+  });
+  const report = createPrivacyReport({
+    store: createStore({ kvs, WhereConditions: storage.WhereConditions }),
+    privacy,
+    now: () => clock.now,
+    sleep: async (ms) => {
+      clock.now += ms;
+    },
+  });
+  await assert.rejects(report(), /3 filters couldn't be erased; next week's report tries again/);
+  // Three filters, each tried twice in its two-second wait, each try a write and a read.
+  assert.ok(failed <= 12, `${failed} failed storage requests`);
+  assert.equal(mentions(storage, 'gone').length > 0, true);
+  assert.equal([...storage.data.keys()].filter((key) => key.startsWith('uses:gone:')).length, 6);
+});
+
+test('erasure counts only failures in a row: a filter erased between them starts the count again', async () => {
+  const storage = memoryKvs();
+  const { record, report } = app({ statuses: { gone: 'closed' }, storage });
+  for (let filter = 1; filter <= 5; filter++)
+    await record(event(String(10000 + filter), 1000, { actor: 'gone' }));
+  // Filters 1, 3 and 4 fail; 2 and 5 can be erased.
+  const failing = new Set(['filter:10001', 'filter:10003', 'filter:10004']);
+  const get = storage.kvs.get;
+  storage.kvs.get = async (key) => {
+    if (failing.has(key)) throw Error('private storage failure');
+    return get(key);
+  };
+  await assert.rejects(report(), /3 filters couldn't be erased/);
+  assert.ok(!storage.data.has('uses:gone:10002'));
+  assert.ok(!storage.data.has('uses:gone:10005'));
+  assert.ok(storage.data.has('uses:gone:10004'));
+});
+
 test("erasure stops a filter before that filter's lease runs out, and continues next week", async () => {
   const storage = memoryKvs();
   const { record } = app({ storage });

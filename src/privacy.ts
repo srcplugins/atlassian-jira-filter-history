@@ -25,13 +25,16 @@ const eraseBudget = 840_000;
 const reportBatch = 90;
 // How long erasure waits for a filter that is being changed; it comes back to it next week.
 const filterWait = 2000;
+// Erasure stops for the week after this many filters in a row fail, as storage is then failing.
+const failuresInARow = 3;
 
 export function createPrivacyReport({
   store,
   privacy,
   now = Date.now,
-}: { store: Store; now?: () => number } & PrivacyDeps) {
-  const leases = createLeases({ store, now });
+  sleep,
+}: { store: Store; now?: () => number; sleep?: (ms: number) => Promise<void> } & PrivacyDeps) {
+  const leases = createLeases({ store, now, ...(sleep ? { sleep } : {}) });
 
   /**
    * Empties every `actor` and `owner` naming a closed account in one record. It is written only if
@@ -92,9 +95,15 @@ export function createPrivacyReport({
    * a week apart, as a storage query can miss a marker written moments before: this week's report
    * marks it as being erased, and next week's forgets it if it finds no marker. A change that
    * stores the ID meanwhile marks its filter, then writes the account afresh. Returns whether the
-   * deadline came first, and how many filters failed.
+   * deadline came first or storage kept failing (`run.failing` filters in a row, across accounts),
+   * and how many filters failed.
    */
-  async function erase(account: Account, closed: Set<string>, deadline: number) {
+  async function erase(
+    account: Account,
+    closed: Set<string>,
+    deadline: number,
+    run: { failing: number },
+  ) {
     const { accountId } = account;
     let found = false;
     let skipped = false;
@@ -105,9 +114,13 @@ export function createPrivacyReport({
         found = true;
         try {
           await scrubFilter(value.filterId, closed, key);
+          run.failing = 0;
         } catch (error) {
           skipped = true;
-          if (!(error instanceof FilterBusy)) failed++;
+          if (!(error instanceof FilterBusy)) {
+            failed++;
+            if (++run.failing >= failuresInARow) return { stopped: true, failed };
+          }
         }
       }
     if (skipped) return { stopped: false, failed };
@@ -154,11 +167,12 @@ export function createPrivacyReport({
     }
     // A filter that fails is left for next week; the other accounts are still erased.
     let unerased = 0;
+    const run = { failing: 0 };
     for (const { value } of accounts) {
       if (!closed.has(value.accountId)) continue;
       let outcome;
       try {
-        outcome = await erase(value, closed, deadline);
+        outcome = await erase(value, closed, deadline, run);
       } catch {
         outcome = { stopped: false, failed: 1 };
       }

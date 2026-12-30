@@ -4,7 +4,7 @@ name: Hosted
 # Hosted suites (forge-test.mjs): deploy this commit to the Forge development environment,
 # upgrade the owned site's installation, then the suite's unattended journeys and runners. A push
 # to `dev` (any branch but main) runs the features suite; a "Hosted: <choice>" line in its commit message
-# picks another: full, none, or comma-separated step names (the full suite's prerequisites and the
+# body (never the subject) picks another: full, none, or comma-separated step names (the full suite's prerequisites and the
 # steps whose names contain them, for example "Hosted: bulk, rovo"). A push to `dev` whose head
 # commit carries a "Local-suite:" trailer naming that commit's own tree (the suite already passed
 # locally on exactly it, config/commit-gate.mjs) runs nothing. Marking a pull request ready
@@ -86,12 +86,13 @@ jobs:
   scope:
     name: Changes
     if: github.event_name == 'push'
-    runs-on: ${{ github.event.repository.private && 'px-0' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && 'ci' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       version_only: ${{ steps.scope.outputs.version_only }}
       has_suite: ${{ steps.suite.outputs.has_suite }}
       passed_locally: ${{ steps.local.outputs.passed_locally }}
+      hosted_none: ${{ steps.local.outputs.hosted_none }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -158,34 +159,112 @@ jobs:
       # and committing exactly that tree on dev adds the trailer. Only `dev` honors it: the real
       # repositories have no dev, so a landing, its ready pull request and Publish always run. An
       # explicit "Hosted:" line keeps its choice, and a trailer whose tree isn't this commit's
-      # (a rebase, an amend outside the hook, a hand-written one) is ignored.
+      # (a rebase, an amend outside the hook, a hand-written one) is ignored. A "Hosted:" line
+      # counts only in the body: a subject such as "Hosted: reopen the menu" is a description.
       - name: Passed locally on this tree
         id: local
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           tree=$(git rev-parse "$GITHUB_SHA^{tree}")
-          passed=$(printf '%s\n' "$MESSAGE" | sed -nE 's/^Local-suite: (features|full) passed on tree ([0-9a-f]{40})( .*)?$/\2/p' | tail -n 1)
+          body=$(printf '%s\n' "$MESSAGE" | sed '1d')
+          passed=$(printf '%s\n' "$body" | sed -nE 's/^Local-suite: (features|full) passed on tree ([0-9a-f]{40})( .*)?$/\2/p' | tail -n 1)
+          choice=$(printf '%s\n' "$body" | sed -n 's/^Hosted: *//p' | tail -n 1)
+          none=false
+          [ "$choice" != none ] || none=true
+          echo "hosted_none=$none" >> "$GITHUB_OUTPUT"
           local=false
-          if [ "$GITHUB_REF_NAME" = dev ] && [ -n "$passed" ] && [ "$passed" = "$tree" ] &&
-            [[ $'\n'"$MESSAGE" != *$'\n'Hosted:* ]]; then
+          if [ "$GITHUB_REF_NAME" = dev ] && [ -n "$passed" ] && [ "$passed" = "$tree" ] && [ -z "$choice" ]; then
             local=true
             echo "The suite passed locally on this commit's tree $tree: no hosted run." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "passed_locally=$local" >> "$GITHUB_OUTPUT"
 
+  # A new plugin's pushes come before its acceptance environment is filled (a later
+  # setup step): a push then skips the suite with a notice instead of failing on the missing
+  # configuration. Only pushes: a pull request, Publish or a manual run still fails without it.
+  ready:
+    name: Acceptance environment
+    if: github.event_name == 'push'
+    runs-on: ${{ github.event.repository.private && 'ci' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    environment: acceptance
+    outputs:
+      filled: ${{ steps.filled.outputs.filled }}
+    steps:
+      - name: Check it is filled
+        id: filled
+        env:
+          FORGE_TEST_CONFIG: ${{ secrets.FORGE_TEST_CONFIG }}
+        run: |
+          if [ -n "$FORGE_TEST_CONFIG" ]; then
+            echo "filled=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          note="The acceptance environment has no FORGE_TEST_CONFIG yet, so this push runs no hosted suite. Fill it from the development machine (forge-test config, then forge-test secrets --repo $GITHUB_REPOSITORY --env acceptance); the next push runs the suite."
+          echo "::notice::$note"
+          echo "$note" >> "$GITHUB_STEP_SUMMARY"
+          echo "filled=false" >> "$GITHUB_OUTPUT"
+
+  # Hosted jobs here take turns (the concurrency group below), and GitHub shows a waiting one only
+  # as "waiting for a pending job". This job runs beside it, outside the group, and says which run
+  # it waits for and that it starts by itself.
+  queue:
+    name: Queue
+    needs: [scope, ready]
+    # The same condition as the suite's, so the notice shows only for a run that will start one.
+    if: >-
+      !cancelled() && needs.scope.result != 'failure' && needs.ready.result != 'failure' &&
+      needs.ready.outputs.filled != 'false' && needs.scope.outputs.version_only != 'true' &&
+      needs.scope.outputs.has_suite != 'false' && needs.scope.outputs.passed_locally != 'true' &&
+      needs.scope.outputs.hosted_none != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ github.event.repository.private && 'ci' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Say what this run waits for
+        # Only a notice: a failed read never fails the run.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The self-hosted runners have no gh before the suite installs it: the REST API directly.
+          api() {
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              "$GITHUB_API_URL/$1"
+          }
+          # Another Hosted or Publish (which calls this workflow) run going here holds the group.
+          ahead=$(api "repos/$GITHUB_REPOSITORY/actions/runs?status=in_progress&per_page=100" |
+            jq -r --argjson self "$GITHUB_RUN_ID" '[.workflow_runs[]
+              | select(.id != $self and (.path | test("^\\.github/workflows/(hosted|publish)\\.yml")))]
+              | sort_by(.run_started_at) | .[0] // empty
+              | "\(.html_url) (started \((now - (.run_started_at | fromdate)) / 60 | floor) min ago)"')
+          if [ -z "$ahead" ]; then
+            note="No other Hosted run is going in this repository. If the suite still waits, it waits for the site lease, which its log names."
+          else
+            # The median of the last few passed suites here, as a rough time left.
+            took=$(api "repos/$GITHUB_REPOSITORY/actions/workflows/hosted.yml/runs?status=success&per_page=5" |
+              jq -r '[.workflow_runs[] | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60 | floor]
+                | sort | if length > 0 then .[length / 2 | floor] else empty end')
+            note="This run's suite waits for $ahead${took:+; recent suites here took about $took min}. It starts by itself when that one finishes: don't cancel either."
+          fi
+          echo "::notice::$note"
+          echo "$note" >> "$GITHUB_STEP_SUMMARY"
+
   hosted:
     name: Hosted suite
-    needs: scope
-    # Pull requests from forks get no environment secrets. Runs that aren't pushes skip `scope`.
+    needs: [scope, ready]
+    # Pull requests from forks get no environment secrets. Runs that aren't pushes skip `scope`
+    # and `ready`.
     if: >-
-      !cancelled() && needs.scope.result != 'failure' && needs.scope.outputs.version_only != 'true' &&
+      !cancelled() && needs.scope.result != 'failure' && needs.ready.result != 'failure' &&
+      needs.ready.outputs.filled != 'false' && needs.scope.outputs.version_only != 'true' &&
       needs.scope.outputs.has_suite != 'false' && needs.scope.outputs.passed_locally != 'true' &&
-      !contains(github.event.head_commit.message, 'Hosted: none') &&
+      needs.scope.outputs.hosted_none != 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # The self-hosted px-0 runners while the repository is private; GitHub-hosted once it is
+    # The self-hosted `ci-chrome` pool while the repository is private; GitHub-hosted once it is
     # public and for Publish's release suite.
-    runs-on: ${{ github.event.repository.private && !inputs.deploy_tag && 'px-0' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && !inputs.deploy_tag && 'ci-chrome' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     environment: acceptance
     # Queued, never cancelled: a started run must finish its own cleanup.
@@ -208,7 +287,8 @@ jobs:
           only=$INPUT_ONLY
           if [ "$EVENT" = push ]; then
             suite=features
-            choice=$(printf '%s\n' "$MESSAGE" | sed -n 's/^Hosted: *//p' | tail -n 1)
+            # The body's last "Hosted:" line; the subject never counts.
+            choice=$(printf '%s\n' "$MESSAGE" | sed -n '2,$ s/^Hosted: *//p' | tail -n 1)
             case "$choice" in
               '' | features) ;;
               full) suite=full ;;
@@ -284,10 +364,27 @@ jobs:
           JIRA_SESSION_MEMBER: ${{ secrets.JIRA_SESSION_MEMBER }}
           JIRA_SESSION_RESTRICTED: ${{ secrets.JIRA_SESSION_RESTRICTED }}
           JIRA_IDENTITY_FIXTURE: ${{ secrets.JIRA_IDENTITY_FIXTURE }}
+          APP_FIXTURE_FILES: ${{ secrets.APP_FIXTURE_FILES }}
         run: |
           npx forge-test mask
           npx forge-test restore
           npx forge-test mask
+          # App-specific fixture files a journey reads from .local/ (such as an Automation
+          # webhook's URL and secret): a JSON object of plain file names to JSON values. Every
+          # string inside is masked before the file is written.
+          if [ -n "$APP_FIXTURE_FILES" ]; then
+            node --input-type=module -e '
+              import { writeFileSync } from "node:fs";
+              const files = JSON.parse(process.env.APP_FIXTURE_FILES);
+              const strings = (v) => typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
+              for (const [name, value] of Object.entries(files)) {
+                if (!/^[a-z0-9][a-z0-9-]*\.json$/.test(name)) throw Error("APP_FIXTURE_FILES: unexpected file name");
+                for (const s of strings(value)) for (const line of s.split(/\r?\n/)) if (line) console.log(`::add-mask::${line}`);
+                writeFileSync(`.local/${name}`, JSON.stringify(value), { mode: 0o600 });
+              }
+              console.log(`Wrote ${Object.keys(files).length} app fixture file(s).`);
+            '
+          fi
       # Run journals carry fixture ownership between runs, encrypted to the maintainers' keys and
       # this workflow. An unresolved journal makes the next run refuse instead of ignoring
       # leftovers.
@@ -328,7 +425,7 @@ jobs:
           listing=$(tar -tvzf "$archive")
           members=$(tar -tzf "$archive")
           if [ -n "$(grep -v '^-' <<< "$listing")" ] ||
-            [ -n "$(grep -Ev '^sites/[^/]+/e2e/[^/]*runs/[^/]+\.json$' <<< "$members")" ] ||
+            [ -n "$(grep -Ev '^(products/[a-z]+/)?sites/[^/]+/e2e/[^/]*runs/[^/]+\.json$' <<< "$members")" ] ||
             grep -q '\.\.' <<< "$members"; then
             echo "::error::Run journals in artifact $id hold unexpected entries."; exit 1
           fi
@@ -357,7 +454,12 @@ jobs:
           FORGE_TEST_LEASE_PRIORITY: ${{ vars.SRCPLUGINS_REPO_OWNER == '' && vars.SRCPLUGINS_REPO_PREFIX == '' && '1' || '0' }}
         # A failed lane or runner cleans up through its declared cleanup and the suite moves on;
         # a cleanup that refuses stops it, leaving the journal for "cleanup" above.
-        run: npx forge-test suite "$SUITE" ${ONLY:+--only "$ONLY"}
+        # GitHub signals only this step's shell on a cancel, and bash doesn't pass it on, so the
+        # suite runs as the step's own process: then a cancel stops it after its current step and
+        # releases the site lease, instead of leaving the site held until the lease lapses.
+        run: |
+          touch "$RUNNER_TEMP/suite-started"
+          exec ./node_modules/.bin/forge-test suite "$SUITE" ${ONLY:+--only "$ONLY"}
       - name: Guarded cleanup of a failed run
         if: env.CLEANUP != ''
         env:
@@ -387,6 +489,41 @@ jobs:
           else
             npx forge-test cleanup "$target" "$run"
           fi
+      # A cancelled run's stopped step leaves its fixture runs open, and the next run would refuse
+      # them. GitHub still runs this step after a cancel (within a few minutes), so clean up each
+      # fixture app's run this job started; a runner's journal is named with its cleanup.
+      - name: Clean up after a cancel
+        if: cancelled() && env.CLEANUP == '' && steps.state.outcome == 'success'
+        env:
+          FORGE_TEST_CONFIG: ${{ secrets.FORGE_TEST_CONFIG }}
+          ATLASSIAN_EMAIL: ${{ secrets.ATLASSIAN_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.ATLASSIAN_API_TOKEN }}
+        run: |
+          started="$RUNNER_TEMP/suite-started"
+          [ -f "$started" ] || { echo "The suite never started: nothing to clean up."; exit 0; }
+          roots=()
+          for r in .local/sites .local/products/*/sites; do [ -d "$r" ] && roots+=("$r"); done
+          [ "${#roots[@]}" -gt 0 ] || exit 0
+          left=0
+          while IFS= read -r journal; do
+            [ "$(jq -r '.status // ""' "$journal")" != clean ] || continue
+            run=$(jq -r '.runId // ""' "$journal")
+            app=$(jq -r '.app // ""' "$journal")
+            [[ "$run" =~ ^[0-9a-f-]{36}$ ]] || continue
+            # forge-test cleanup recovers Jira fixture apps' runs; Confluence's have no command yet.
+            if [[ "$journal" == .local/sites/*/e2e/runs/* && "$app" =~ ^[a-z][a-z0-9-]*$ ]]; then
+              echo "Cleaning up $app run $run"
+              timeout 150 npx forge-test cleanup "$app" "$run" ||
+                { echo "::error::Cleanup of $app run $run did not finish: run the Hosted workflow with cleanup \"$app $run\""; left=1; }
+            elif [[ "$journal" == .local/products/* ]]; then
+              echo "::error::Fixture run $run ($journal) is unresolved: its pages carry the run's marker; reconcile them read-only, then clean up through the plugin's runner"
+              left=1
+            else
+              echo "::error::Runner journal $journal is unresolved: run the Hosted workflow with cleanup \"<target> $run\", the target from tests/hosted/cleanup.json"
+              left=1
+            fi
+          done < <(find "${roots[@]}" -path '*/e2e/*runs/*.json' -type f -newer "$started")
+          exit "$left"
       - name: Encrypt journals and evidence
         if: always() && steps.state.outcome == 'success'
         env:
@@ -400,10 +537,17 @@ jobs:
           readers=(-r "$OWNER")
           [ -z "$AGENT" ] || readers+=(-r "$AGENT")
           cd .local
-          find sites -path '*/e2e/*runs/*.json' > "$RUNNER_TEMP/journals.txt"
+          # Jira's state is under sites/<host>/, each other product's under products/<product>/sites/<host>/.
+          roots=()
+          for r in sites products/*/sites; do [ -d "$r" ] && roots+=("$r"); done
+          : > "$RUNNER_TEMP/journals.txt"
+          : > "$RUNNER_TEMP/evidence.txt"
+          if [ "${#roots[@]}" -gt 0 ]; then
+            find "${roots[@]}" -path '*/e2e/*runs/*.json' -type f > "$RUNNER_TEMP/journals.txt"
+            find "${roots[@]}" \( -name '*-report.json' -o -path '*-results/*' -o -path '*/e2e/*runs/*.png' -o -path '*/e2e/*runs/*.txt' \) -type f \
+              > "$RUNNER_TEMP/evidence.txt"
+          fi
           tar -czf - -T "$RUNNER_TEMP/journals.txt" | age "${readers[@]}" -r "$ci" > "$RUNNER_TEMP/out/journals.tar.age"
-          find sites \( -name '*-report.json' -o -path '*-results/*' -o -path '*/e2e/*runs/*.png' -o -path '*/e2e/*runs/*.txt' \) -type f \
-            > "$RUNNER_TEMP/evidence.txt"
           tar -czf - -T "$RUNNER_TEMP/evidence.txt" | age "${readers[@]}" > "$RUNNER_TEMP/out/evidence.tar.age"
       - name: Save run journals
         if: always() && steps.state.outcome == 'success'
@@ -412,10 +556,20 @@ jobs:
           name: hosted-state
           path: ${{ runner.temp }}/out/journals.tar.age
           retention-days: 90
+      # Evidence (screenshots and traces) helps debugging but decides nothing, so an upload that
+      # stalls doesn't turn a passed suite red; the summary says it's missing. The journals above
+      # stay fatal: cleanup needs them.
       - name: Save evidence (maintainers' keys only)
+        id: evidence
         if: always() && steps.state.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: hosted-evidence
           path: ${{ runner.temp }}/out/evidence.tar.age
           retention-days: 14
+      - name: Note a missing evidence upload
+        if: always() && steps.evidence.outcome == 'failure'
+        run: |
+          echo "::warning::The evidence upload failed; the suite's result stands, without its evidence artifact."
+          echo "Evidence not saved: the upload failed (the suite's result stands)." >> "$GITHUB_STEP_SUMMARY"

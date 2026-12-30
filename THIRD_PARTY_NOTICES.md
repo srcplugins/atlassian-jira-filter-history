@@ -126,13 +126,12 @@ Production dependencies included in this app and its UI bundles.
 | @forge/egress | 3.0.0 | SEE LICENSE IN LICENSE.txt |
 | @forge/events | 3.0.6 | SEE LICENSE IN LICENSE.txt |
 | @forge/i18n | 1.0.0 | SEE LICENSE IN LICENSE.txt |
-| @forge/i18n | 1.0.1 | SEE LICENSE IN LICENSE.txt |
+| @forge/i18n | 1.0.2 | SEE LICENSE IN LICENSE.txt |
 | @forge/kvs | 2.0.6 | SEE LICENSE IN LICENSE.txt |
-| @forge/manifest | 13.5.0 | SEE LICENSE IN LICENSE.txt |
-| @forge/manifest | 13.8.0 | SEE LICENSE IN LICENSE.txt |
+| @forge/manifest | 13.11.0 | SEE LICENSE IN LICENSE.txt |
 | @forge/react | 12.2.0 | SEE LICENSE IN LICENSE.txt |
 | @forge/resolver | 2.0.0 | SEE LICENSE IN LICENSE.txt |
-| @isaacs/nonrecursive-glob-match | 1.0.3 | BlueOak-1.0.0 |
+| @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 |
 | @jridgewell/gen-mapping | 0.3.13 | MIT |
 | @jridgewell/resolve-uri | 3.1.2 | MIT |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT |
@@ -161,30 +160,24 @@ Production dependencies included in this app and its UI bundles.
 | babel-plugin-macros | 3.1.0 | MIT |
 | balanced-match | 4.0.4 | MIT |
 | bind-event-listener | 3.0.0 | MIT |
-| boolbase | 1.0.0 | ISC |
 | bowser-ultralight | 1.0.6 | MIT |
 | brace-expansion | 5.0.12 | MIT |
 | callsites | 3.1.0 | MIT |
-| cheerio | 1.2.0 | MIT |
-| cheerio-select | 2.1.0 | BSD-2-Clause |
 | convert-source-map | 1.9.0 | MIT |
 | cosmiconfig | 7.1.0 | MIT |
 | css-box-model | 1.2.1 | MIT |
 | css-color-names | 0.0.4 | MIT |
-| css-select | 5.2.2 | BSD-2-Clause |
-| css-what | 6.2.2 | BSD-2-Clause |
 | csstype | 3.2.3 | MIT |
 | date-fns | 2.30.0 | MIT |
 | debug | 4.4.3 | MIT |
 | detect-node-es | 1.1.0 | MIT |
-| dom-serializer | 2.0.0 | MIT |
-| domelementtype | 2.3.0 | BSD-2-Clause |
-| domhandler | 5.0.3 | BSD-2-Clause |
-| domutils | 3.2.2 | BSD-2-Clause |
-| encoding-sniffer | 0.2.1 | MIT |
+| dom-serializer | 3.2.0 | MIT |
+| domelementtype | 3.0.0 | BSD-2-Clause |
+| domhandler | 6.0.1 | BSD-2-Clause |
+| domutils | 4.1.2 | BSD-2-Clause |
 | entities | 4.5.0 | BSD-2-Clause |
-| entities | 6.0.1 | BSD-2-Clause |
-| entities | 7.0.1 | BSD-2-Clause |
+| entities | 8.1.0 | BSD-2-Clause |
+| entities | 9.0.0 | BSD-2-Clause |
 | error-ex | 1.3.4 | MIT |
 | es-errors | 1.3.0 | MIT |
 | escape-string-regexp | 4.0.0 | MIT |
@@ -198,12 +191,11 @@ Production dependencies included in this app and its UI bundles.
 | focus-lock | 1.3.6 | MIT |
 | focus-trap | 2.4.6 | MIT |
 | function-bind | 1.1.2 | MIT |
-| glob | 14.0.3 | BlueOak-1.0.0 |
+| glob | 15.0.20 | BlueOak-1.0.0 |
 | hasown | 2.0.4 | MIT |
 | headers-utils | 3.0.2 | MIT |
 | hoist-non-react-statics | 3.3.2 | BSD-3-Clause |
-| htmlparser2 | 10.1.0 | MIT |
-| iconv-lite | 0.6.3 | MIT |
+| htmlparser2 | 12.0.0 | MIT |
 | iframe-resizer | 4.4.5 | MIT |
 | import-fresh | 3.3.1 | MIT |
 | is-arrayish | 0.2.1 | MIT |
@@ -216,25 +208,19 @@ Production dependencies included in this app and its UI bundles.
 | linkify-it | 5.0.2 | MIT |
 | lodash | 4.18.1 | MIT |
 | loose-envify | 1.4.0 | MIT |
-| lru-cache | 11.5.3 | BlueOak-1.0.0 |
 | markdown-it | 14.3.3 | MIT |
 | mdurl | 2.1.0 | MIT |
 | memoize-one | 6.0.0 | MIT |
 | mime-db | 1.52.0 | MIT |
 | mime-types | 2.1.35 | MIT |
-| minimatch | 11.0.4 | BlueOak-1.0.0 |
-| minipass | 7.1.3 | BlueOak-1.0.0 |
+| minimatch | 11.0.10 | BlueOak-1.0.0 |
 | ms | 2.1.3 | MIT |
-| nth-check | 2.1.1 | BSD-2-Clause |
 | object-assign | 4.1.1 | MIT |
 | orderedmap | 2.1.1 | MIT |
 | parent-module | 1.0.1 | MIT |
 | parse-json | 5.2.0 | MIT |
-| parse5 | 7.3.0 | MIT |
-| parse5-htmlparser2-tree-adapter | 7.1.0 | MIT |
-| parse5-parser-stream | 7.1.2 | MIT |
 | path-parse | 1.0.7 | MIT |
-| path-scurry | 3.0.0 | BlueOak-1.0.0 |
+| path-scurry | 4.1.8 | BlueOak-1.0.0 |
 | path-type | 4.0.0 | MIT |
 | picocolors | 1.1.1 | ISC |
 | prop-types | 15.8.1 | MIT |
@@ -269,7 +255,6 @@ Production dependencies included in this app and its UI bundles.
 | resolve | 1.22.13 | MIT |
 | resolve-from | 4.0.0 | MIT |
 | rope-sequence | 1.3.4 | MIT |
-| safer-buffer | 2.1.2 | MIT |
 | scheduler | 0.23.2 | MIT |
 | shallow-equal | 3.1.0 | MIT |
 | source-map | 0.5.7 | BSD-3-Clause |
@@ -279,7 +264,6 @@ Production dependencies included in this app and its UI bundles.
 | tiny-invariant | 1.3.3 | MIT |
 | tslib | 2.8.1 | 0BSD |
 | uc.micro | 2.1.0 | MIT |
-| undici | 7.30.1 | MIT |
 | use-callback-ref | 1.3.3 | MIT |
 | use-isomorphic-layout-effect | 1.2.1 | MIT |
 | use-memo-one | 1.1.3 | MIT |
@@ -287,7 +271,5 @@ Production dependencies included in this app and its UI bundles.
 | uuid | 11.1.1 | MIT |
 | w3c-keyname | 2.2.8 | MIT |
 | warning | 4.0.3 | MIT |
-| whatwg-encoding | 3.1.1 | MIT |
-| whatwg-mimetype | 4.0.0 | MIT |
 | yaml | 1.10.3 | ISC |
 | yaml | 2.8.3 | ISC |

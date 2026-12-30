@@ -7,7 +7,14 @@ import { parse } from 'yaml';
 // here as entries. Everything else must be reachable from an entry or from the tests.
 const manifest = parse(readFileSync('manifest.yml', 'utf8'));
 // Hosted journeys and runners (tests/hosted) are entries too.
-const entry = ['tests/*.test.mjs', 'tests/hosted/*.mjs', 'config/*.mjs', 'playwright.config.mjs'];
+// eslint.exclusions.mjs, when a plugin has one, is loaded by eslint.config.mjs at run time.
+const entry = [
+  'tests/*.test.mjs',
+  'tests/hosted/*.mjs',
+  'config/*.mjs',
+  'playwright.config.mjs',
+  'eslint.exclusions.mjs',
+];
 for (const fn of manifest.modules?.function ?? [])
   entry.push(`src/${String(fn.handler).split('.')[0]}.{ts,tsx,mjs,js}`);
 for (const resource of manifest.resources ?? [])
@@ -29,6 +36,6 @@ export default {
   // reported (delete it), but a used helper keeps exports that other plugins need.
   ignoreIssues: {
     'src/shared/**': ['exports'],
-    'tests/support/{forge-contract,contracts}.mjs': ['exports'],
+    'tests/support/{forge-contract,contracts,ui-render}.mjs': ['exports'],
   },
 };

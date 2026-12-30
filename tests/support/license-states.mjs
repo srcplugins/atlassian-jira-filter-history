@@ -44,6 +44,24 @@ export const licenseStates = [
     { environmentType: 'DEVELOPMENT', license: { active: true, isEvaluation: true } },
     true,
   ],
+  // `--license standard|advanced` is an active license with an editions capability set; an app
+  // without `licensing.editionsEnabled` treats both as active.
+  [
+    'development, --license standard',
+    {
+      environmentType: 'DEVELOPMENT',
+      license: { active: true, capabilitySet: 'capabilitystandard' },
+    },
+    true,
+  ],
+  [
+    'production, advanced edition',
+    {
+      environmentType: 'PRODUCTION',
+      license: { active: true, capabilitySet: 'capabilityadvanced' },
+    },
+    true,
+  ],
   [
     'development, --license inactive',
     { environmentType: 'DEVELOPMENT', license: { active: false } },

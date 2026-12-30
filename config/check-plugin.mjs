@@ -1,7 +1,7 @@
 // Shared srcplugins file, synchronized across repositories.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative as relativePath, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
 
@@ -26,7 +26,13 @@ export function manifestFindings(source, nodeMajor) {
   for (const key of ['remotes', 'connectModules'])
     if (key in manifest) failures.push(`Unexpected ${key}; explicit architecture review required.`);
   if (manifest.app?.connect) failures.push('Unexpected Connect configuration.');
-  if (manifest.permissions?.external)
+  // Customer-managed egress alone is allowed (Forge standards): the manifest names no domain, and a
+  // site administrator approves each one in Atlassian's consent dialog. Any static domain list
+  // still needs explicit review.
+  const external = manifest.permissions?.external;
+  const customerManaged =
+    JSON.stringify(external) === JSON.stringify({ configurable: { enabled: true } });
+  if (external && !customerManaged)
     failures.push('External egress is outside the default profile.');
   if (manifest.providers?.auth) failures.push('External authentication needs explicit review.');
   if (manifest.app?.runtime?.name !== `nodejs${nodeMajor}.x`)
@@ -35,6 +41,14 @@ export function manifestFindings(source, nodeMajor) {
   // report and retention cleanup, which run with or without a license (Forge standards).
   const housekeeping = (type, key) =>
     type === 'scheduledTrigger' && /-(privacy|cleanup)$/.test(String(key));
+  // User-based billing can't be undone after a production deploy, and it and editions need checks
+  // the shared license helper doesn't make (Forge standards).
+  if (manifest.app?.access?.userAccess)
+    failures.push('app.access.userAccess (user-based billing) needs an owner decision first.');
+  if (manifest.app?.licensing?.modes)
+    failures.push('app.licensing.modes (user-access) needs an owner decision first.');
+  if (manifest.app?.licensing?.editionsEnabled)
+    failures.push('app.licensing.editionsEnabled (editions) needs an owner decision first.');
   if (manifest.app?.licensing?.enabled === true)
     for (const type of ['trigger', 'scheduledTrigger'])
       for (const module of manifest.modules?.[type] ?? [])
@@ -74,8 +88,10 @@ export function descriptionFindings(pkg) {
   return doubled ? [`package.json: description names "for ${doubled[1]}" twice`] : [];
 }
 
-// Supports the block-list scope convention only; other forms fail closed.
+// Supports the block-list scope convention only; other forms fail closed. A manifest with no
+// permissions block holds no scopes (Forge lint refuses an empty `scopes:`).
 export function manifestScopes(text) {
+  if (!/^permissions:/m.test(text)) return [];
   const permissions = text.match(/^permissions:\s*\n((?:[ \t]+[^\n]*\n|\n)*)/m)?.[1];
   const scopes = permissions?.match(/^ {2}scopes:\s*\n((?: {4}[^\n]*\n|\n)*)/m)?.[1];
   if (!scopes) throw Error('Use the documented permissions.scopes block-list convention.');
@@ -162,10 +178,13 @@ export function readmeFindings(appDir, { sections = requiredSections } = {}) {
 // (even one that still uses an old word), so none of those count. "An issue on GitHub" is
 // GitHub's term, used where a README says how to report a problem.
 const oldHostTerm = /\b(issues?|projects?|tickets?)\b/i;
+// Comments are split out rather than replaced: the result is only searched for words, never
+// rendered, and a replace that strips markup reads to code scanning as an HTML sanitizer.
 const visibleWords = (text) =>
   text
     .replace(/\bissues? on \[?(?:\*\*)?GitHub\b/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
+    .split(/<!--[\s\S]*?-->/)
+    .join('')
     .replace(/`[^`\n]*`/g, '')
     .replace(/\]\([^)]*\)/g, ']')
     .replace(/https?:\/\/\S+/g, '')
@@ -312,6 +331,19 @@ export const inertBundleHosts = new Set([
   'featureassets.org',
   'prodregistryv2.org',
   'cloudflare-dns.com',
+  // BPMN 2.0 XML namespaces (MODEL, DI, DC) written into diagrams; never fetched.
+  'www.omg.org',
+  // bpmn-js's watermark link, opened only when a user clicks it; its licence forbids changing it.
+  'bpmn.io',
+  // pdfkit's XMP metadata namespaces (xmp, dc, pdfaid) written into each PDF.
+  'ns.adobe.com',
+  'purl.org',
+  'www.aiim.org',
+  // Office Open XML namespaces written into each .xlsx.
+  'schemas.openxmlformats.org',
+  'schemas.microsoft.com',
+  // pdfkit's SASLprep error text links RFC 4013.
+  'tools.ietf.org',
 ]);
 
 /** Absolute URL hosts found in a built bundle that are not known to be inert. */
@@ -342,7 +374,7 @@ export function bundleHostFindings(appDir) {
     for (const file of walk(dir))
       for (const host of bundleHostFindingsIn(readFileSync(file, 'utf8')))
         findings.push(
-          `${file.slice(appDir.length + 1)}: unreviewed external host ${host} in the built bundle`,
+          `${relativePath(appDir, file)}: unreviewed external host ${host} in the built bundle`,
         );
   }
   return findings;
@@ -409,6 +441,33 @@ export function licenseFindings(appDir) {
   )
     findings.push(
       'tests: no test drives the entry points through tests/support/license-states.mjs, which a paid app needs',
+    );
+  return [...findings, ...browserLicenseFindings(manifest)];
+}
+
+// A paid app with no backend checks its license in the browser, on the license Forge puts in its
+// context, and a viewer can bypass that. It is allowed only where a bypass unlocks nothing the
+// viewer couldn't already do with the product's own API as themselves: read scopes only, and no
+// app storage, egress, remote or external auth (owner, 2026-12-12).
+export function browserLicenseFindings(manifest) {
+  const modules = manifest?.modules ?? {};
+  if (Array.isArray(modules.function) && modules.function.length > 0) return [];
+  const permissions = manifest?.permissions ?? {};
+  const scopes = Array.isArray(permissions.scopes) ? permissions.scopes : [];
+  const findings = [];
+  const wider = scopes.filter((scope) => typeof scope !== 'string' || !scope.startsWith('read:'));
+  if (wider.length > 0)
+    findings.push(
+      `manifest: a paid app without a backend checks its license in the browser, so it holds read scopes only, not ${wider.join(', ')}; add a function that checks the license (Forge standards)`,
+    );
+  const reach = [
+    permissions.external && 'permissions.external',
+    manifest?.remotes && 'remotes',
+    manifest?.providers && 'providers',
+  ].filter(Boolean);
+  if (reach.length > 0)
+    findings.push(
+      `manifest: a paid app without a backend checks its license in the browser, so it reaches nothing beyond the product, not ${reach.join(', ')}; add a function that checks the license (Forge standards)`,
     );
   return findings;
 }

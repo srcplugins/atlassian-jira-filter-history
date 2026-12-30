@@ -4,8 +4,16 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
 import prettier from 'eslint-config-prettier/flat';
 import comments from '@eslint-community/eslint-plugin-eslint-comments/configs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { forgeConfig } from './config/forge-eslint.mjs';
+
+// A plugin's own temporary exclusions from a new shared rule, while the issue that fixes the
+// violations is open: eslint.exclusions.mjs default-exports config objects, each naming its issue.
+const exclusionsFile = new URL('./eslint.exclusions.mjs', import.meta.url);
+const exclusions = existsSync(fileURLToPath(exclusionsFile))
+  ? (await import(exclusionsFile.href)).default
+  : [];
 
 export default defineConfig([
   globalIgnores(['node_modules/**', 'static/**', '.forge/**', '.local/**', 'coverage/**']),
@@ -37,5 +45,6 @@ export default defineConfig([
     tsconfigRootDir: fileURLToPath(new URL('./', import.meta.url)),
     logger: 'src/shared/logging.mjs',
   }),
+  ...exclusions,
   prettier,
 ]);

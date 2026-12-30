@@ -666,6 +666,44 @@ test('an old claim with no filter in Jira is taken over; a refused create releas
   assert.equal(jira.created.length, 3);
 });
 
+test('a refused create whose late check fails keeps the claim for the next try, at once', async () => {
+  const consent = Object.assign(new Error('Authentication Required'), {
+    name: 'NEEDS_AUTHENTICATION_ERR',
+  });
+  for (const [failure, rejected] of [
+    [consent, (error) => error === consent],
+    [new Error('socket hang up'), /Jira refused to recreate the filter: Name in use\./],
+  ]) {
+    const { service, jira, storage, clock } = await deletedSetup({
+      create: { status: 'uncertain' },
+    });
+    // The unconfirmed create made a filter Jira doesn't list yet.
+    await assert.rejects(service.recreate({ filterId: '10001', at: 2000 }, 'owner'));
+    const trash = storage.data.get('deleted:10001').trash;
+    clock.now += 31_000;
+    jira.create = { status: 'rejected', message: 'Name in use.' };
+    const create = jira.createFilter;
+    const ownFilters = jira.ownFilters;
+    let created = false;
+    jira.createFilter = async (query) => ((created = true), create(query));
+    jira.ownFilters = async (...args) => {
+      if (created) throw failure;
+      return ownFilters(...args);
+    };
+    await assert.rejects(service.recreate({ filterId: '10001', at: 2000 }, 'owner'), rejected);
+    assert.ok(storage.data.get(trash).recreating, 'the claim is kept');
+    // Access is granted (or Jira answers again) and lists the filter: the next try adopts it at
+    // once, with no other create.
+    jira.createFilter = create;
+    jira.ownFilters = ownFilters;
+    jira.own = [now({ id: '30003' })];
+    assert.deepEqual(await service.recreate({ filterId: '10001', at: 2000 }, 'owner'), {
+      filterId: '30003',
+    });
+    assert.equal(jira.created.length, 2);
+  }
+});
+
 test('a stalled recreate never takes over a matching filter the owner already had', async () => {
   const { service, jira, clock } = await deletedSetup({ create: { status: 'uncertain' } });
   // The owner made a filter by hand with the same name and query before recreating.
@@ -780,6 +818,97 @@ test('moving a history on slow storage stops inside the time limit and finishes 
   await service.recreate({ filterId: '10001', at: 150_000 }, 'owner');
   assert.equal(storedKeys(storage).filter((key) => key.startsWith('version:30003:')).length, 101);
   assert.equal(jira.created.length, 1);
+});
+
+/** Storage whose every transaction takes `ms` on the test clock; returns the transaction count. */
+function slowTransactions(storage, clock, ms) {
+  const transact = storage.kvs.transact;
+  const counted = { transactions: 0 };
+  storage.kvs.transact = () => {
+    const builder = transact();
+    const execute = builder.execute;
+    builder.execute = async () => {
+      clock.now += ms;
+      counted.transactions++;
+      return execute();
+    };
+    return builder;
+  };
+  return counted;
+}
+
+test('a history move too slow for one try resumes where it stopped, on every try slow', async () => {
+  const { service, jira, storage, clock } = setup({ visible: {} });
+  for (let at = 1; at <= 150; at++) await service.record(event(at * 1000, { jql: `n = ${at}` }));
+  await service.record(deleteEvent(300_000));
+  const counted = slowTransactions(storage, clock, 4000);
+  const tries = [];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    clock.now += 600_000;
+    const before = counted.transactions;
+    try {
+      await service.recreate({ filterId: '10001', at: 150_000 }, 'owner');
+      tries.push('moved');
+      break;
+    } catch (error) {
+      assert.match(error.message, /Try again to finish/);
+      tries.push(counted.transactions - before);
+    }
+  }
+  assert.equal(tries.at(-1), 'moved', `tries: ${tries.join(', ')}`);
+  assert.ok(tries.length <= 4, `tries: ${tries.join(', ')}`);
+  assert.equal(storedKeys(storage).filter((key) => key.startsWith('version:30003:')).length, 101);
+  assert.equal(storedKeys(storage).filter((key) => key.startsWith('version:10001:')).length, 0);
+  assert.equal(jira.created.length, 1);
+});
+
+test('a move tried again after its history merged writes no version back, not even trimmed ones', async () => {
+  const { service, storage } = setup({ visible: {} });
+  for (let at = 1; at <= 150; at++) await service.record(event(at * 1000, { jql: `n = ${at}` }));
+  await service.record(deleteEvent(300_000));
+  storage.failNext('transact', 'version:30003:');
+  await assert.rejects(
+    service.recreate({ filterId: '10001', at: 150_000 }, 'owner'),
+    /Try again to finish/,
+  );
+  // The recreated filter gets 60 changes of its own before the move finishes.
+  for (let at = 1; at <= 60; at++)
+    await service.record(event(400_000 + at * 1000, { id: '30003', jql: `m = ${at}` }));
+  // The merge lands, then removing the deleted filter's record fails.
+  storage.failNext('transact', 'deleted:10001');
+  await assert.rejects(
+    service.recreate({ filterId: '10001', at: 150_000 }, 'owner'),
+    /Try again to finish/,
+  );
+  const merged = storedKeys(storage).filter((key) => key.startsWith('version:30003:'));
+  await service.recreate({ filterId: '10001', at: 150_000 }, 'owner');
+  assert.deepEqual(
+    storedKeys(storage).filter((key) => key.startsWith('version:30003:')),
+    merged,
+  );
+  assert.equal(merged.length, 101);
+});
+
+test("the cleanup finishes a slow recreate's move over several days, then removes the deleted filter", async () => {
+  const { service, storage, clock } = setup({ visible: {} });
+  for (let at = 1; at <= 150; at++) await service.record(event(at * 1000, { jql: `n = ${at}` }));
+  await service.record(deleteEvent(300_000));
+  // The recreate stops after creating the filter, before any of its history moves.
+  storage.failNext('transact', 'version:30003:');
+  await assert.rejects(
+    service.recreate({ filterId: '10001', at: 150_000 }, 'owner'),
+    /Try again to finish/,
+  );
+  slowTransactions(storage, clock, 4000);
+  clock.now = 300_000 + retention;
+  const left = () =>
+    storedKeys(storage).filter((key) => /^version:10001:|:10001$|^filter:10001$/.test(key));
+  for (let day = 0; day < 4 && left().length; day++) {
+    clock.now += 24 * 60 * 60 * 1000;
+    await service.expire();
+  }
+  assert.deepEqual(left(), []);
+  assert.equal(storedKeys(storage).filter((key) => key.startsWith('version:30003:')).length, 101);
 });
 
 test("administrators delete a deleted or visible filter's history; Jira isn't changed", async () => {

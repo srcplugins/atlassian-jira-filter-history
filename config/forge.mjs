@@ -29,6 +29,63 @@ function environments(args, variadic) {
   return named;
 }
 
+/**
+ * Waits until the app's storage indexes in `environment` are built. While one is, Forge's deploy
+ * asks "Reindexing is currently in progress. Are you sure you want to deploy?" even with
+ * --non-interactive, and fails without a terminal; a new index can take over
+ * 20 minutes. FORGE_INDEX_WAIT_SECONDS bounds the wait (default 1800). A failed listing (no index
+ * yet, or an older CLI) leaves the decision to deploy.
+ */
+/**
+ * A number of seconds (0 or more) from the environment, else the default: a typo must not become
+ * NaN, which Atomics.wait treats as waiting forever.
+ * @param {string} name @param {number} fallback
+ */
+function seconds(name, fallback) {
+  const raw = process.env[name]?.trim();
+  const value = Number(raw);
+  return raw && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function waitForIndexes(environment) {
+  if (!/^\s+entities:/m.test(readFileSync(`${root}/manifest.yml`, 'utf8'))) return;
+  const limit = seconds('FORGE_INDEX_WAIT_SECONDS', 1800) * 1000;
+  const interval = seconds('FORGE_INDEX_POLL_SECONDS', 30) * 1000;
+  const started = Date.now();
+  for (;;) {
+    const listed = spawnSync(
+      `${root}/node_modules/.bin/forge`,
+      ['storage', 'entities', 'indexes', 'list', '-e', environment, '--json'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, FORGE_EMAIL: email, FORGE_API_TOKEN: token },
+      },
+    );
+    let indexes;
+    try {
+      indexes = JSON.parse(listed.stdout);
+    } catch {
+      return;
+    }
+    if (listed.status !== 0 || !Array.isArray(indexes)) return;
+    // A failed index won't become ACTIVE by waiting; Forge's deploy then reports it.
+    const building = indexes.filter(
+      (index) => index.indexStatus !== 'ACTIVE' && !/FAIL|ERROR/i.test(index.indexStatus),
+    );
+    if (!building.length) return;
+    const names = building.map((i) => `${i.entityName} ${i.indexName} (${i.indexStatus})`);
+    if (Date.now() - started + interval > limit) {
+      console.error(
+        `Storage indexes are still building in ${environment} after ${Math.round((Date.now() - started) / 60_000)} min: ${names.join(', ')}. Deploy once they are ACTIVE (forge storage entities indexes list -e ${environment}).`,
+      );
+      process.exit(1);
+    }
+    console.log(`Waiting for storage indexes in ${environment}: ${names.join(', ')}`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, interval);
+  }
+}
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
 let commandIndex = 0;
@@ -72,6 +129,7 @@ if (['build', 'deploy', 'lint', 'tunnel'].includes(command)) {
   });
   if (build.status !== 0) process.exit(build.status ?? 1);
 }
+if (command === 'deploy') waitForIndexes(environments(args, false).at(-1) ?? 'development');
 const result = spawnSync(`${root}/node_modules/.bin/forge`, args.length ? args : ['--help'], {
   cwd: root,
   stdio: 'inherit',

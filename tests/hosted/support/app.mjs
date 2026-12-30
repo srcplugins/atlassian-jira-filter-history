@@ -116,6 +116,35 @@ export async function searchOverview(page, name) {
 }
 
 /**
+ * Types `text` into the overview's search as a person does, where the caret is, and checks that the
+ * field then holds what it held, every key after it, and the focus. Typed once, with a 40 ms key
+ * delay on a page slowed 30 times.
+ */
+export async function typeSearchFast(page, text) {
+  const field = page.getByRole('textbox', { name: 'Search filters', exact: true });
+  const before = await field.inputValue();
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send('Emulation.setCPUThrottlingRate', { rate: 30 });
+  try {
+    await field.pressSequentially(text, { delay: 40, timeout: 60_000 });
+  } finally {
+    await devtools.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    await devtools.detach();
+  }
+  // Read once the last key's round trip has settled: right after typing, a late write isn't in yet.
+  await page.waitForTimeout(500);
+  expect(await field.inputValue(), 'the search field holds every key typed').toBe(before + text);
+  await expect(field).toBeFocused();
+}
+
+/** The names the overview's Filters table shows, in order. */
+export const listedFilters = (page) =>
+  page
+    .getByRole('table', { name: 'Filters with recorded changes, most recently changed first' })
+    .locator('tbody tr td:first-child')
+    .allInnerTexts();
+
+/**
  * Opens one filter's history from the overview, searching by its name. Resolves with the history
  * the app loaded.
  */
@@ -217,6 +246,7 @@ export async function viewVersion(page, index) {
 
 /** Jira's issue search with a saved filter (or none), then the app's menu item. */
 export async function openSearchAction(page, filterId) {
+  await dismissSearchSpotlight(page);
   const path = filterId ? `/issues/?filter=${filterId}` : '/issues/?jql=';
   await page.goto(`${activeTarget().site}${path}`, { waitUntil: 'domcontentloaded' });
   // This installation's item only: Jira lists one per installed environment, and marks every one
@@ -232,6 +262,23 @@ export async function openSearchAction(page, filterId) {
     await expect(item).toBeVisible({ timeout: 3000 });
   }).toPass({ timeout: 45_000, intervals: [1000] });
   return item;
+}
+
+const spotlighted = new WeakSet();
+
+/**
+ * Jira's issue search shows each user a "Switch to search beyond Jira" spotlight once, which sits
+ * over the app's modal and takes its clicks; "Got it" dismisses it for that user.
+ */
+async function dismissSearchSpotlight(page) {
+  if (spotlighted.has(page)) return;
+  spotlighted.add(page);
+  const spotlight = page.getByRole('dialog').filter({
+    has: page.getByRole('heading', { name: 'Switch to search beyond Jira', exact: true }),
+  });
+  await page.addLocatorHandler(spotlight, () =>
+    spotlight.getByRole('button', { name: 'Got it', exact: true }).click(),
+  );
 }
 
 /**
