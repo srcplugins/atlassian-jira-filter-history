@@ -64,13 +64,23 @@
       "behavior": "A deleted filter's history stays for its last owner, read-only under Deleted filters, and the owner recreates the filter from an earlier version as a new private filter that carries the history on, even with the owner's default sharing set to all signed-in users; a Jira administrator opens deleted filters' histories read-only without a recreate, deletes a deleted filter's history from the list and a visible filter's history from its screen, without changing Jira; a member gets no Delete history; after a deleted history, only who deleted it and when stays",
       "suite": "tests/hosted/filter-history.features.spec.mjs",
       "fixture": "Two journaled private filters of the member, deleted by the journey through the journal; the filter the app recreates, journaled before the recreate with the deleted filter's marker; a journaled administrator filter shared with the identity space; the member's default share scope, set to all signed-in users for the recreate and restored after it",
-      "assertion": "The member's overview lists both deleted filters as openable; the administrator's lists them and opens their history read-only with no Recreate filter; the restricted user's lists neither, and their history request rewritten to the deleted filter's ID answers \"This filter isn't available to you.\"; the administrator's Delete history removes the other deleted filter from the member's list; the member's history of the deleted filter is read-only with both versions; the recreate answers a new filter ID whose independent read as the member has the first version's query, no share or edit permissions and is refused to the administrator; the new filter's history has three versions, the newest marked recreated by the member; a member's history of the shared filter has no Delete history; after the administrator's Delete history the screen shows \"Earlier history deleted\" with who and when, the overview drops the filter, the member sees the same record, and Jira's read of the filter is unchanged",
+      "assertion": "The member's overview lists both deleted filters as openable; the administrator's lists them and opens their history read-only with no Recreate filter; the restricted user's lists neither, and their history request rewritten to the deleted filter's ID answers \"This filter isn't available to you.\"; the administrator's Delete history removes the other deleted filter from the member's list and moves the focus to Search filters, which keeps the text searched for; the member's history of the deleted filter is read-only with both versions; the recreate answers a new filter ID whose independent read as the member has the first version's query, no share or edit permissions and is refused to the administrator; the new filter's history has three versions, the newest marked recreated by the member; a member's history of the shared filter has no Delete history; after the administrator's Delete history the screen shows \"Earlier history deleted\" with who and when, the overview drops the filter, the member sees the same record, and Jira's read of the filter is unchanged",
       "cleanup": "journal-verified",
       "lowerLevelTests": [
         "tests/service.test.mjs",
         "tests/boundary.test.mjs",
-        "tests/client.test.mjs"
+        "tests/client.test.mjs",
+        "tests/screen.test.mjs"
       ]
+    },
+    {
+      "id": "FH-09",
+      "behavior": "A filter name typed fast on a slow page is kept whole in Search filters, and the table lists exactly the filters it matches",
+      "suite": "tests/hosted/filter-history.features.spec.mjs",
+      "fixture": "Two journaled administrator filters, one's name the start of the other's",
+      "assertion": "The first name, typed once with a 40 ms key delay and the page's CPU slowed 30 times, leaves the whole text and the focus in the field and both filters in the table; the rest of the second name, typed the same way, leaves only the second",
+      "cleanup": "journal-verified",
+      "lowerLevelTests": ["tests/screen.test.mjs"]
     }
   ],
   "manualJourneys": [],

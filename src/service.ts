@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { UserError } from './shared/jira.mjs';
+import { needsConsent } from './shared/resolver.mjs';
 import { isRecord } from './shared/response.mjs';
 import type { Jira, Store } from './integration';
 import { createLeases, FilterBusy } from './lease';
@@ -52,6 +54,9 @@ const retention = 90 * 24 * 60 * 60 * 1000;
 // Moving or deleting a long history stops after this long from the request, inside Forge's
 // 25-second limit, and asks the user to try again; each step is resumable.
 const workBudget = 18_000;
+// A moving history is copied this many versions at a time (one storage transaction), checking the
+// time between them.
+const copyBatch = 25;
 // The daily cleanup stops after this long, inside its function's 300-second limit (manifest).
 const cleanupBudget = 240_000;
 // The cleanup skips an entry it can't remove and stops after this many, as storage is then failing.
@@ -503,11 +508,26 @@ export function createService({
   ) {
     const since = (await cleared(to))?.at ?? 0;
     if (tombstone?.cleared || index.entries.at(-1)!.at < since) return;
-    await register(to, ...moved.flatMap(({ actor, owner }) => [actor, owner]));
-    await store.setMany(moved.map((value) => ({ key: versionKey(to, value.at), value })));
     const target = (await store.get<Index>(indexKey(to))) ?? { entries: [] };
     const earlier = new Set(index.entries.map(({ at }) => at));
+    // Merged by an earlier try: its versions aren't written again.
     if (target.entries.some(({ at }) => earlier.has(at))) return;
+    await register(to, ...moved.flatMap(({ actor, owner }) => [actor, owner]));
+    // Versions an earlier try copied are skipped, and the copy stops between transactions past the
+    // deadline, so each try gets further than the one before.
+    const present = new Map(
+      (await store.list<Version>(versionPrefix(to), Infinity)).map(({ key, value }) => [
+        key,
+        value,
+      ]),
+    );
+    const copies = moved
+      .map((value) => ({ key: versionKey(to, value.at), value }))
+      .filter(({ key, value }) => !isDeepStrictEqual(present.get(key), value));
+    for (let start = 0; start < copies.length; start += copyBatch) {
+      leases.inTime(deadline);
+      await store.setMany(copies.slice(start, start + copyBatch));
+    }
     const entries = [...index.entries, ...target.entries].sort((a, b) => a.at - b.at);
     const read = contents(to);
     for (const version of moved) read.put(version);
@@ -671,11 +691,21 @@ export function createService({
     const outcome = await jira.createFilter(version);
     if (outcome.status === 'rejected') {
       // An earlier recreate's filter may have reached Jira since: that one is the recreate.
-      const late = await adopt().catch(() => undefined);
+      let failure: unknown;
+      const late = await adopt().catch((error: unknown) => {
+        failure = error;
+        return undefined;
+      });
       if (late) return remember(late.id);
-      // Nothing was created: release the claim (an old claim is checked again anyway).
-      record = unclaimed(record);
+      // This call created nothing. When the check ran, release the claim; when it couldn't, an
+      // earlier recreate's filter may still be listed later, so keep the claim but let the next try
+      // check it at once instead of waiting.
+      record =
+        failure === undefined || !record.recreating
+          ? unclaimed(record)
+          : { ...record, recreating: { ...record.recreating, since: now() - claimWait } };
       await keep(filterId, kept.key, record).catch(() => undefined);
+      if (needsConsent(failure)) throw failure;
       throw new UserError(`Jira refused to recreate the filter: ${outcome.message}`);
     }
     if (outcome.status === 'uncertain')

@@ -6,7 +6,8 @@ name: Security
 
 on:
   push:
-    branches: [main]
+    # Landing branches are scanned when pushed, so an alert shows before their pull request opens.
+    branches: [main, 'land-*']
   pull_request:
   schedule:
     - cron: '17 6 * * 1'

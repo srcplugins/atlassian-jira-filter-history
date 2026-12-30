@@ -485,8 +485,85 @@ test('a storage failure while checking whose lease it is is tried again with the
   storage.failNext('get', 'lease:');
   const started = clock.now;
   assert.equal(await hold('10001', 1000, async () => 'done'), 'done');
-  assert.ok(clock.now - started < 1000);
+  // One try after the failure's pause (one to two seconds).
+  assert.ok(clock.now - started < 2000);
   assert.ok(!storage.data.has('lease:10001'));
+});
+
+test('a lease on failing storage backs off between tries: an event makes a few requests, not dozens', async () => {
+  const storage = memoryKvs({ failing: true });
+  const store = createStore({ kvs: storage.kvs, WhereConditions: storage.WhereConditions });
+  const clock = { now: 1_000_000 };
+  const { hold } = createLeases({
+    store,
+    now: () => clock.now,
+    sleep: async (ms) => {
+      clock.now += ms;
+    },
+  });
+  let ran = false;
+  // An event waits ten seconds for its filter's lease.
+  await assert.rejects(
+    hold('10001', 10_000, async () => {
+      ran = true;
+    }),
+    /App storage is unavailable/,
+  );
+  assert.equal(ran, false);
+  assert.ok(storage.calls.length <= 10, `${storage.calls.length} storage requests`);
+});
+
+test('a lease on storage refusing writes while reads work backs off too, and says storage failed', async () => {
+  const storage = memoryKvs();
+  storage.kvs.set = async () => {
+    storage.calls.push('set');
+    throw Error('private storage failure');
+  };
+  const store = createStore({ kvs: storage.kvs, WhereConditions: storage.WhereConditions });
+  const clock = { now: 1_000_000 };
+  const { hold } = createLeases({
+    store,
+    now: () => clock.now,
+    sleep: async (ms) => {
+      clock.now += ms;
+    },
+  });
+  await assert.rejects(
+    hold('10001', 10_000, async () => undefined),
+    /App storage is unavailable/,
+  );
+  // At most four tries in ten seconds, each two refused writes and the reads after them.
+  assert.ok(storage.calls.length <= 16, `${storage.calls.length} storage requests`);
+});
+
+test('a lease released just after a refused take is taken, not counted as a storage failure', async () => {
+  const storage = memoryKvs();
+  const clock = { now: 1_000_000 };
+  const start = clock.now;
+  storage.data.set('lease:10001', { token: 'other', until: clock.now + 60_000 });
+  // The holder releases its lease just after a refused take, 1.5 s into a 2-second wait.
+  const set = storage.kvs.set;
+  let released = false;
+  storage.kvs.set = async (key, value, options) => {
+    try {
+      return await set(key, value, options);
+    } catch (error) {
+      if (!released && clock.now - start >= 1500) {
+        released = true;
+        storage.data.delete('lease:10001');
+      }
+      throw error;
+    }
+  };
+  const store = createStore({ kvs: storage.kvs, WhereConditions: storage.WhereConditions });
+  const { hold } = createLeases({
+    store,
+    now: () => clock.now,
+    sleep: async (ms) => {
+      clock.now += ms;
+    },
+  });
+  assert.equal(await hold('10001', 2000, async () => 'ran'), 'ran');
 });
 
 test("a slow holder's lease released and taken afresh during a takeover is left alone", async () => {

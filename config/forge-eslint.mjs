@@ -32,7 +32,7 @@ const uiConfigs = (tsx) => [
   {
     files: tsx,
     plugins: { 'forge-local': forgeLocal },
-    rules: { 'forge-local/ui-kit-label': 'error' },
+    rules: { 'forge-local/ui-kit-label': 'error', 'forge-local/busy-button': 'error' },
   },
 ];
 

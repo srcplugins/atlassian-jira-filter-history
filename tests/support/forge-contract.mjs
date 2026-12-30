@@ -25,6 +25,7 @@ export function forgeContract(...responses) {
         return {
           ok: (next.status ?? 200) >= 200 && (next.status ?? 200) < 300,
           status: next.status ?? 200,
+          headers: { get: (name) => next.headers?.[name] ?? null },
           json: async () => {
             if (next.invalidJson) throw Error('private-response-body');
             return structuredClone(next.body);

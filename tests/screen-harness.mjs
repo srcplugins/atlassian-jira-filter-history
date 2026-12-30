@@ -142,11 +142,13 @@ export async function render({ viewer = 'owner', admin = false, extension, seed 
     recreate: (payload) => service.recreate(payload, viewer),
     deleteHistory: (payload) => service.deleteHistory(payload.filterId, payload.deleted, viewer),
   };
-  const screen = { tree: undefined, calls: [], holds: {} };
+  // `onDraw`, when a test sets it, runs after each tree the app sends.
+  const screen = { tree: undefined, calls: [], holds: {}, onDraw: () => undefined };
   await quiet();
   current = async (command, data) => {
     if (command === 'reconcile') {
       screen.tree = data.forgeDoc;
+      screen.onDraw();
       return undefined;
     }
     if (command === 'getContext')

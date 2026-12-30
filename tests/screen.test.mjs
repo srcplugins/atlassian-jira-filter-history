@@ -116,6 +116,154 @@ test("Cancel in the deleted filters list gives focus back to that row's Delete h
   assert.equal((await page.button('Delete history')).props.autoFocus, true);
 });
 
+/**
+ * The search field as Jira's page shows it, as measured there: a field given a `value` is put back
+ * to the last one the page received after each key, until the render that key caused arrives. Here
+ * that render always arrives one key late, as on a slow machine. A field without a `value` keeps
+ * what was typed; a new field (another key) starts with its `defaultValue`. `shown` is null while
+ * the overview, and its field, are away. A real browser proves the same in the hosted journey FH-09.
+ */
+function hostField(page) {
+  const rendered = () => {
+    const [field] = page.nodes((node) => node.type === 'Textfield');
+    return field ? { key: field.key, props: { ...field.props } } : { key: null, props: null };
+  };
+  const initial = ({ props }) => props && (props.value ?? props.defaultValue ?? '');
+  const onItsWay = [];
+  let received = rendered();
+  let shown = initial(received);
+  page.screen.onDraw = () => onItsWay.push(rendered());
+  const show = () => {
+    if (received.props && 'value' in received.props) shown = received.props.value;
+  };
+  const arrive = (count) => {
+    for (const next of onItsWay.splice(0, count)) {
+      if (next.key !== received.key) shown = initial(next);
+      received = next;
+      show();
+    }
+  };
+  /** One key, sent to the field the page shows, which may be one the app has just replaced. */
+  const press = async (key) => {
+    const before = onItsWay.length;
+    shown = key === 'Backspace' ? shown.slice(0, -1) : shown + key;
+    received.props.onChange({ target: { value: shown } });
+    show();
+    await new Promise((resolve) => setImmediate(resolve));
+    arrive(before);
+  };
+  const catchUp = async () => {
+    await settle(40);
+    arrive(onItsWay.length);
+  };
+  return {
+    shown: () => shown,
+    press,
+    catchUp,
+    /** Presses each key before the page has drawn the one before, then lets the page catch up. */
+    async type(keys) {
+      for (const key of keys) await press(key);
+      await catchUp();
+    },
+  };
+}
+/** The names listed in the table whose label starts with `label`. */
+const listed = (page, label) => {
+  const [table] = page.nodes(
+    (node) => node.type === 'DynamicTable' && node.props.label.startsWith(label),
+  );
+  return page
+    .nodes((node) => node.type === 'Button', table)
+    .map((node) => node.children[0].props.text)
+    .filter((text) => text !== 'Delete history');
+};
+
+test('a name typed faster than the page renders is kept whole and lists its filters', async () => {
+  const names = { 10001: 'Open bugs', 10002: 'Open tasks', 10003: 'Release notes' };
+  const page = await render({
+    seed: async ({ service, jira }) => {
+      let at = 1000;
+      for (const [id, name] of Object.entries(names)) {
+        jira.visible[id] = filterNow({ id, name });
+        await service.record(event(at++, { id, name }));
+      }
+    },
+  });
+  const field = hostField(page);
+  assert.equal(field.shown(), '');
+  await field.type('open');
+  assert.equal(field.shown(), 'open');
+  assert.deepEqual(listed(page, 'Filters with'), ['Open tasks', 'Open bugs']);
+  await field.type(' bugs');
+  assert.equal(field.shown(), 'open bugs');
+  assert.deepEqual(listed(page, 'Filters with'), ['Open bugs']);
+  // Back from a filter's history is a fresh list: the field is empty and every filter is listed.
+  await page.click('Open bugs');
+  await field.catchUp();
+  assert.equal(field.shown(), null);
+  await page.click('← All filters');
+  await field.catchUp();
+  assert.equal(field.shown(), '');
+  assert.equal(listed(page, 'Filters with').length, 3);
+  await field.type('release');
+  assert.equal(field.shown(), 'release');
+  assert.deepEqual(listed(page, 'Filters with'), ['Release notes']);
+  await field.type(Array(7).fill('Backspace'));
+  assert.equal(field.shown(), '');
+  assert.equal(listed(page, 'Filters with').length, 3);
+});
+
+test("deleting a history from the list keeps the search's text, and a key in the replaced field isn't taken for it", async () => {
+  const page = await render({
+    viewer: 'admin',
+    admin: true,
+    seed: async ({ service }) => {
+      for (const [id, name] of [
+        ['10001', 'Old plans'],
+        ['10002', 'Old bugs'],
+        ['10003', 'Old tasks'],
+      ]) {
+        await service.record(event(1000, { id, name }));
+        await service.record({
+          ...event(3000 + Number(id), { id, name }),
+          eventType: 'avi:jira:deleted:filter',
+          atlassianId: 'owner',
+        });
+      }
+    },
+  });
+  const field = hostField(page);
+  await field.type('old');
+  assert.deepEqual(listed(page, 'Deleted filters'), ['Old tasks', 'Old bugs', 'Old plans']);
+  await page.click('Delete history');
+  // The first "Delete history" is now the confirmation's.
+  await page.click('Delete history');
+  assert.equal(page.calls('deleteHistory').length, 1);
+  // The page still shows the field the app has replaced to move the focus there.
+  await field.press('x');
+  await field.catchUp();
+  assert.equal(field.shown(), 'old');
+  const [search] = page.nodes((node) => node.type === 'Textfield');
+  assert.equal(search.props.autoFocus, true);
+  assert.deepEqual(listed(page, 'Deleted filters'), ['Old bugs', 'Old plans']);
+  await field.type(' bugs');
+  assert.equal(field.shown(), 'old bugs');
+  assert.deepEqual(listed(page, 'Deleted filters'), ['Old bugs']);
+
+  // From the filter's own screen, the list comes back with a new field, which searches too.
+  await page.click('Old bugs');
+  await page.click('Delete history');
+  await page.click('Delete history');
+  await field.catchUp();
+  assert.ok(page.shows('History for “Old bugs” deleted.'));
+  assert.equal(field.shown(), '');
+  assert.equal(page.nodes((node) => node.type === 'Textfield')[0].props.autoFocus, true);
+  assert.deepEqual(listed(page, 'Deleted filters'), ['Old plans']);
+  await field.type('tasks');
+  assert.equal(field.shown(), 'tasks');
+  assert.deepEqual(listed(page, 'Deleted filters'), []);
+});
+
 test("a second restore before the first is listed waits for both, and only the viewer's own", async () => {
   const page = await render({ seed: twoVersions });
   await page.click('Bugs');

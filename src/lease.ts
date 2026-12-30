@@ -15,6 +15,9 @@ const leaseLife = 60_000;
 const workMargin = 15_000;
 // Between tries for a lease another invocation holds.
 const pollEvery = 200;
+// After a storage failure the next try waits this long, doubling with each failure in a row, so
+// failing or throttled storage gets a few requests, not one every poll.
+const failurePause = 1000;
 // A takeover's claimant can stop too, and its claim is then taken over in turn: at most this deep.
 const claimHops = 8;
 
@@ -35,6 +38,21 @@ export function createLeases({
   sleep?: (ms: number) => Promise<void>;
 }) {
   /**
+   * Writes `lease` at `key` if the key is free; returns what is there: this lease, or another's.
+   * Refused, the key is read: this lease means the write landed and only its answer was lost; an
+   * empty key means another released it just between, so the write is tried once more. Refused
+   * twice with nothing there, storage refused the write.
+   */
+  async function place(key: string, lease: Lease) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (await store.create(key, lease)) return lease;
+      const held = await store.get<Lease>(key);
+      if (held) return held;
+    }
+    throw new StorageUnavailable();
+  }
+
+  /**
    * Claims the right to remove one stopped lease: of all the invocations that find it stopped, only
    * the one whose claim is written first, for as long as a lease lasts. A claim whose claimant
    * stopped is taken over the same way, by a claim on it. Returns the claim keys written or found,
@@ -45,11 +63,9 @@ export function createLeases({
     let claimKey = `takeover:${key}:${stopped}`;
     for (let hop = 0; hop < claimHops; hop++) {
       walked.push(claimKey);
-      if (await store.create<Lease>(claimKey, { token, until: now() + leaseLife })) return walked;
-      // Refused: claimed by another, or the write landed and only its answer was lost.
-      const held = await store.get<Lease>(claimKey);
-      if (held?.token === token) return walked;
-      if (!held || !(held.until < now())) return undefined;
+      const held = await place(claimKey, { token, until: now() + leaseLife });
+      if (held.token === token) return walked;
+      if (!(held.until < now())) return undefined;
       claimKey = `${claimKey}:${held.token}`;
     }
     return undefined;
@@ -62,15 +78,13 @@ export function createLeases({
    */
   async function take(key: string, token: string, wait: number) {
     const deadline = now() + wait;
+    let failures = 0;
     for (;;) {
       let failure: unknown;
       try {
-        const lease: Lease = { token, until: now() + leaseLife };
-        if (await store.create(key, lease)) return lease.until;
-        // Refused: held by another, or the write landed and only its answer was lost.
-        const held = await store.get<Lease>(key);
-        if (held?.token === token) return held.until;
-        const walked = held && held.until < now() && (await claim(key, held.token, token));
+        const held = await place(key, { token, until: now() + leaseLife });
+        if (held.token === token) return held.until;
+        const walked = held.until < now() && (await claim(key, held.token, token));
         if (walked) {
           // Its holder has stopped, and this invocation alone may remove it; the next turn takes
           // the lease as any other does, so no lease is ever written over another.
@@ -83,11 +97,13 @@ export function createLeases({
         if (!(error instanceof StorageUnavailable)) throw error;
         failure = error;
       }
-      if (now() + pollEvery > deadline) {
+      failures = failure ? failures + 1 : 0;
+      const pause = failure ? failurePause * 2 ** (failures - 1) : pollEvery;
+      if (now() + pause > deadline) {
         if (failure) throw failure;
         return undefined;
       }
-      await sleep(pollEvery + Math.floor(Math.random() * pollEvery));
+      await sleep(Math.min(pause + Math.floor(Math.random() * pause), deadline - now()));
     }
   }
 

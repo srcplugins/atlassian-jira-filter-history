@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "Filter History for Jira.",
-  "license": "SEE LICENSE IN LICENSE.md",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=24 <25"
@@ -17,7 +17,7 @@
     "test": "node --test tests/*.test.mjs",
     "plugin:check": "node config/check-plugin.mjs",
     "licenses:check": "node config/check-licenses.mjs .",
-    "notices": "node config/check-licenses.mjs . --write-notices",
+    "notices": "npm run build:ui --if-present && node config/check-licenses.mjs . --write-notices",
     "check": "npm run format:check && npm run lint && npm run knip && npm run typecheck && npm run build:ui --if-present && npm test && npm run plugin:check && npm run licenses:check && node config/commit-gate.mjs record",
     "hosted": "node config/commit-gate.mjs suite"
   },
@@ -35,7 +35,7 @@
     "@eslint/js": "10.0.1",
     "@forge/cli": "file:.local/toolchain/forge-cli-14.0.0.tgz",
     "@playwright/test": "1.63.0",
-    "@srcplugins/atlassian-forge-test-framework": "github:srcplugins/atlassian-forge-test-framework#7ba79fe5d7eaa7c5452e50e577aff39d53080332",
+    "@srcplugins/atlassian-forge-test-framework": "github:srcplugins/atlassian-forge-test-framework#bda8d6a9ed2a313203aabd6f76aca287aabf53d8",
     "@types/node": "24.19.0",
     "@types/react": "18.3.31",
     "eslint": "10.11.0",
@@ -62,7 +62,7 @@
       "fast-uri": "3.1.9",
       "follow-redirects": "1.16.2",
       "form-data": "4.0.6",
-      "http-proxy-middleware@^2": "2.0.10",
+      "http-proxy-middleware@^2": "2.0.12",
       "launch-editor": "2.14.2",
       "lodash": "4.18.1",
       "path-to-regexp@^0.1": "0.1.13",
@@ -70,21 +70,28 @@
       "qs": "6.16.2",
       "shell-quote": "1.12.0",
       "tar-fs@^2": "2.1.4",
+      "terser@^5": "5.51.4",
       "tmp": "0.2.7",
       "undici": "7.30.1",
       "webpack-dev-server": "5.2.6",
-      "websocket-driver": "0.7.5",
-      "ws@^7": "7.5.11",
-      "ws@^8": "8.21.0",
+      "ws@^7": "7.5.14",
+      "ws@^8": "8.23.1",
       "yaml": "2.8.3"
     },
     "sockjs": {
-      "uuid": "11.1.1"
+      "uuid": "11.1.1",
+      "websocket-driver": "0.8.3"
     },
     "brace-expansion@^5": "5.0.12",
     "zod": "4.6.7",
     "prosemirror-view": "1.42.3",
-    "glob@^13": "14.0.3",
-    "minimatch": "11.0.4"
+    "glob@^13": "14.0.7",
+    "minimatch": "11.0.10",
+    "cross-spawn@^7": "7.1.2",
+    "css-what": "8.1.0",
+    "parse5": "8.1.1",
+    "@forge/bridge": {
+      "@forge/manifest": "13.11.0"
+    }
   }
 }

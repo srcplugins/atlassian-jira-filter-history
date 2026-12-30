@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   activeTarget,
+  browserTarget,
   config,
   isMarker,
   markers,
@@ -12,19 +13,26 @@ import {
 } from '@srcplugins/atlassian-forge-test-framework/core';
 
 // Publish's read-only production smoke: after the production deploy, checks the plugin's production
-// installation on the primary owned site through its own tests/hosted/production-smoke.mjs, which
+// installation on the production-smoke site through its own tests/hosted/production-smoke.mjs, which
 // exports { app, checks: [{ title, run(context) }] } and optionally `state(context)` (below).
 // Nothing here writes to the host product: the API helper handed to checks reads only, and checks
 // open pages and forms without saving them. The host product is the one the plugin's
 // forge-test.mjs names (`product`, jira by default), as for the test framework's CLI, and the
-// subject and API reads come from that product's framework entry. The target is the app's one
-// production installation on the primary site in the forge-test configuration. For Jira it names
+// subject and API reads come from that product's framework entry. The site is the one owned site
+// the forge-test configuration marks `productionSmoke`: an owned site that never expires, so moving
+// the primary demo site never touches production. The target is the app's one production
+// installation on that site. The admin session is the one saved for the primary site (where CI
+// restores it and the daily renewal keeps it); a first visit to the smoke site signs it in there
+// (Atlassian's account session), and its account must be the API account on the smoke site too. For Jira the target names
 // `issue`: an existing work item in a configured fixture space whose description carries that
 // space's marker (context.issue). For Confluence the subject is the app's marked Confluence
 // fixture space (context.space). Without a target the smoke is skipped, never passed. A target
 // that hasn't accepted a new major version yet is reported as waiting for upgrade approval, from
 // Forge's installation list (read-only). Usage:
 // node config/production-smoke.mjs <result.json>   (EXPECT_BUILD: the deployed build stamp)
+// node config/production-smoke.mjs <result.json> --checks-only   (outside CI only: runs the checks
+//   without reading Forge's installation list, which a Developer contributor account can't, so an
+//   agent can try a plugin's checks; its outcome is never passed)
 
 export const checksModule = 'tests/hosted/production-smoke.mjs';
 const label = 'Production smoke (read-only, owned site)';
@@ -41,22 +49,38 @@ export async function hostProduct(file = 'forge-test.mjs') {
 }
 
 /**
- * The app's production installation on the primary site, or why there is none to check. More
+ * The owned site the smoke reads: the one configured site marked `productionSmoke`, which must
+ * have the plugin's host product (a site record without products is Jira-only). None is a skip;
+ * more than one, or a site without the product, is a configuration error.
+ */
+export function smokeSite(sites, product = 'jira') {
+  const marked = (Array.isArray(sites) ? sites : []).filter((s) => s?.productionSmoke === true);
+  if (!marked.length) return { status: 'skipped', reason: 'no production-smoke site configured' };
+  if (marked.length > 1)
+    return { status: 'failed', reason: 'more than one production-smoke site configured' };
+  const [site] = marked;
+  if (!(site.products ?? ['jira']).includes(product))
+    return { status: 'failed', reason: `the production-smoke site has no ${product}` };
+  return { status: 'ready', host: site.host };
+}
+
+/**
+ * The app's production installation on the smoke site, or why there is none to check. More
  * than one, or one without its product's subject (a Jira work item, a configured Confluence
  * fixture space), is a configuration error, not a skip.
  */
 export function productionTarget(
   installations,
   app,
-  primaryHost,
+  siteHost,
   { product = 'jira', fixtures } = {},
 ) {
   const matches = installations.filter(
-    (i) => i.app === app && i.site === primaryHost && i.environment === 'production',
+    (i) => i.app === app && i.site === siteHost && i.environment === 'production',
   );
   if (!matches.length) return { status: 'skipped', reason: 'no production target' };
   if (matches.length > 1)
-    return { status: 'failed', reason: 'more than one production target on the primary site' };
+    return { status: 'failed', reason: 'more than one production target on the smoke site' };
   const [target] = matches;
   if (product === 'confluence') {
     if (!fixtures?.confluenceSpaces?.[app])
@@ -183,14 +207,19 @@ export async function runChecks(checks, context, { log = console.error, onFailur
  * table. `failed` is true for any failed check or a configuration error. Skipped, waiting for
  * upgrade approval and unlicensed are warnings, never passed.
  */
-export function report({ status, reason, state = null, results = [] }) {
+export function report({ status, reason, state = null, results = [], checksOnly = false }) {
   const passed = results.filter((r) => r.ok).map((r) => r.name);
   const failed = results.filter((r) => !r.ok).map((r) => r.name);
   let outcome = status;
   if (status === 'ready')
     outcome = failed.length || !results.length ? 'failed' : (state?.outcome ?? 'passed');
   let notes;
-  if (outcome === 'skipped') notes = `${label}: skipped: ${reason}.`;
+  if (checksOnly && (outcome === 'passed' || outcome === 'unlicensed')) {
+    notes = `${label}: checks only, installation list not read${
+      state ? ` (${state.outcome}: ${state.reason})` : ''
+    }. Passed: ${passed.join('; ')}.`;
+    outcome = 'checks-only';
+  } else if (outcome === 'skipped') notes = `${label}: skipped: ${reason}.`;
   else if (outcome === 'waiting') notes = `${label}: waiting for upgrade approval: ${reason}.`;
   else if (outcome === 'passed') notes = `${label}: passed: ${passed.join('; ')}.`;
   else if (outcome === 'unlicensed')
@@ -252,8 +281,8 @@ async function jiraSubject({ framework, target, context, disposals }) {
  * session, which must be a signed-in Confluence user. The framework's Confluence entry reads as
  * that session; its `client` only reads.
  */
-async function confluenceSubject({ framework, app, context }) {
-  const call = framework.confluenceCall(context.request);
+async function confluenceSubject({ framework, app, host, context }) {
+  const call = framework.confluenceCall(context.request, host);
   // GET only: the method argument is never passed on.
   const read = (route) => call(route);
   const user = await read('/wiki/rest/api/user/current');
@@ -269,36 +298,64 @@ async function confluenceSubject({ framework, app, context }) {
     return { reason: "the app's Confluence fixture space is not a marked fixture space" };
   }
   if (!space) return { reason: "the app's Confluence fixture space is missing" };
-  const api = framework.client(context.request);
+  const api = framework.client(context.request, host);
   return { get: (path) => api(path), subject: { space } };
 }
 const subjects = { jira: jiraSubject, confluence: confluenceSubject };
 
-async function main([file]) {
-  if (!file) throw Error('Usage: node config/production-smoke.mjs <result.json>');
+/**
+ * Opens the smoke site once so the saved admin session, saved on the primary site, signs in
+ * there too: Atlassian's account session carries to every site its account can open, but each
+ * site's own session cookie comes only from a visit. The subject reads then check whose session it
+ * is. A visit that never reaches the site leaves the session unsigned, which they report.
+ */
+export async function signIn(page, site, product) {
+  const home = `${site}/${product === 'confluence' ? 'wiki' : 'jira'}`;
+  await page.goto(home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+  await page
+    .waitForURL((url) => url.origin === site, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    .catch(() => {});
+}
+
+async function main([file, ...options], env = process.env) {
+  if (!file) throw Error('Usage: node config/production-smoke.mjs <result.json> [--checks-only]');
+  const checksOnly = options.includes('--checks-only');
+  if (checksOnly && (env.CI || env.GITHUB_ACTIONS))
+    throw Error(
+      '--checks-only is for trying checks outside CI; Publish reads the installation list.',
+    );
   if (!existsSync(checksModule))
     return finish(file, { status: 'skipped', reason: `no ${checksModule} in this plugin` });
   const { app, checks, state } = await import(pathToFileURL(resolve(checksModule)).href);
   if (typeof app !== 'string' || !Array.isArray(checks) || !checks.length)
     return finish(file, { status: 'failed', reason: `${checksModule} exports no app and checks` });
   const product = await hostProduct();
-  const chosen = productionTarget(config().installations, app, siteFor('primary'), {
+  const smoke = smokeSite(config().sites, product);
+  if (smoke.status !== 'ready') return finish(file, smoke);
+  // The saved admin session lives under the primary site; read before the site switch below.
+  const auth = browserTarget(siteFor('primary')).auth;
+  // Every framework read below (browser target, Jira API site) is the smoke site.
+  env.PLUGIN_TEST_SITE = smoke.host;
+  env.JIRA_SITE = smoke.host;
+  const chosen = productionTarget(config().installations, app, smoke.host, {
     product,
     fixtures: config().fixtures,
   });
   if (chosen.status !== 'ready') return finish(file, chosen);
-  let installations;
-  try {
-    installations = forgeInstallations();
-  } catch (error) {
-    console.error(error?.message ?? error);
-    return finish(file, {
-      status: 'failed',
-      reason: "the smoke couldn't read Forge's installation list",
-    });
+  if (!checksOnly) {
+    let installations;
+    try {
+      installations = forgeInstallations();
+    } catch (error) {
+      console.error(error?.message ?? error);
+      return finish(file, {
+        status: 'failed',
+        reason: "the smoke couldn't read Forge's installation list",
+      });
+    }
+    const upgrade = upgradeState(installations, chosen.target.site, product);
+    if (upgrade.status !== 'ready') return finish(file, upgrade);
   }
-  const upgrade = upgradeState(installations, chosen.target.site, product);
-  if (upgrade.status !== 'ready') return finish(file, upgrade);
 
   const { chromium } = await import('@playwright/test');
   // The host product's own framework entry: /jira or /confluence.
@@ -315,13 +372,21 @@ async function main([file]) {
     const site = activeTarget();
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     const context = await browser.newContext({
-      storageState: site.auth,
+      storageState: auth,
       viewport: { width: 1440, height: 1100 },
     });
-    const read = await subjects[product]({ framework, app, target, context, disposals });
-    if (read.reason) return finish(file, { status: 'failed', reason: read.reason });
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
+    await signIn(page, site.site, product);
+    const read = await subjects[product]({
+      framework,
+      app,
+      host: smoke.host,
+      target,
+      context,
+      disposals,
+    });
+    if (read.reason) return finish(file, { status: 'failed', reason: read.reason });
     // Evidence goes where Publish collects it (the site's e2e directory) for every product.
     const evidence = `${site.directory}/production-smoke`;
     mkdirSync(evidence, { recursive: true });
@@ -350,7 +415,7 @@ async function main([file]) {
       onFailure: (index) =>
         page.screenshot({ path: `${evidence}/check-${index + 1}.png` }).catch(() => {}),
     });
-    return finish(file, { status: 'ready', state: checkContext.state, results });
+    return finish(file, { status: 'ready', state: checkContext.state, results, checksOnly });
   } finally {
     await browser?.close();
     for (const dispose of disposals) await dispose();

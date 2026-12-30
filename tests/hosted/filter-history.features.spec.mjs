@@ -11,6 +11,7 @@ import {
   answer,
   historyWhen,
   historyWithTexts,
+  listedFilters,
   openDeletedTab,
   openOverview,
   openSearchAction,
@@ -18,6 +19,7 @@ import {
   overviewWhen,
   redirectHistory,
   searchOverview,
+  typeSearchFast,
   value,
   versionRows,
   viewVersion,
@@ -87,6 +89,10 @@ test('FH-01 each filter change is a version with its actor and time, in edit ord
   filters.allowQuery(filter, edited);
   await page.goto(`${filters.site}/issues/?filter=${filter.id}`, { waitUntil: 'domcontentloaded' });
   const editor = page.getByRole('combobox', { name: 'JQL query', exact: true });
+  // Jira remembers each user's last search mode, so the page may open in Basic search.
+  const jqlMode = page.getByRole('radio', { name: 'JQL', exact: true });
+  await editor.or(jqlMode).first().waitFor();
+  if (!(await editor.isVisible())) await jqlMode.check();
   await editor.click();
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.type(edited.jql);
@@ -507,6 +513,10 @@ test("FH-07 a deleted filter's history stays for its owner, who recreates it; an
   await expect(
     page.getByText(`History for “${nameOf(gone)}” deleted.`, { exact: true }),
   ).toBeVisible();
+  // The focus moved to a new search field, which starts with the text searched for.
+  const search = page.getByRole('textbox', { name: 'Search filters', exact: true });
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue(nameOf(gone));
   overview = await openOverview(member);
   expect(row(gone)(overview)).toBeUndefined();
   expect(row(owned)(overview)).toBeTruthy();
@@ -617,4 +627,27 @@ test("FH-07 a deleted filter's history stays for its owner, who recreates it; an
   await expect(
     member.getByRole('dialog').getByText('Earlier history deleted', { exact: true }),
   ).toBeVisible();
+});
+
+test('FH-09 a name typed fast on a slow page is searched whole', async ({ page, filters }) => {
+  test.setTimeout(300_000);
+  const short = await sharedFilter(filters, '09');
+  const long = await filters.filter('admin', {
+    name: `${nameOf(short)} north`,
+    jql: filters.jql('n'),
+    expectSharing: { share: [], edit: [] },
+  });
+  const overview = await overviewWhen(page, (o) => {
+    for (const filter of [short, long])
+      expect(o.filters.some((row) => row.filterId === filter.id)).toBe(true);
+  });
+  // The run's own ID is in both names, so no other filter matches.
+  const listed = overview.filters
+    .map((row) => row.name)
+    .filter((name) => [nameOf(short), nameOf(long)].includes(name));
+  expect(listed).toHaveLength(2);
+  await typeSearchFast(page, nameOf(short).toLowerCase());
+  await expect.poll(() => listedFilters(page)).toEqual(listed);
+  await typeSearchFast(page, ' north');
+  await expect.poll(() => listedFilters(page)).toEqual([nameOf(long)]);
 });

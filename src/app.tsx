@@ -1333,6 +1333,8 @@ function Overview({
   // After a history is deleted, its row is gone: focus goes to the search field, which is keyed by
   // the round so it mounts again (and takes focus) each time.
   const [focusRound, setFocusRound] = useState(notice === undefined ? 0 : 1);
+  // The round of the field on its way to the page, which may still show the one before it.
+  const latestRound = useRef(focusRound);
   if (overview.loading && !overview.value) return <Spinner label="Loading filters" />;
   if (!overview.value) return <LoadError message={overview.error} onRetry={overview.reload} />;
   const { filters, partial, deleted, deletedPartial, admin } = overview.value;
@@ -1342,12 +1344,20 @@ function Overview({
       {overview.error && <LoadError message={overview.error} onRetry={overview.reload} />}
       <Stack space="space.050">
         <Label labelFor="filter-search">Search filters</Label>
+        {/*
+          No `value`: UI Kit puts a field with one back to its last rendered text after each key,
+          until the next render crosses the bridge, so a key pressed meanwhile would lose letters.
+          `defaultValue` is only the text a new round's field starts with.
+        */}
         <Textfield
           key={focusRound}
           id="filter-search"
           autoFocus={focusRound > 0}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          defaultValue={search}
+          onChange={(event) => {
+            // A key in a field already being replaced isn't in the new one's text.
+            if (focusRound === latestRound.current) setSearch(event.target.value);
+          }}
         />
       </Stack>
       <Tabs id="filter-history-tabs" selected={tab} onChange={onTab}>
@@ -1376,7 +1386,8 @@ function Overview({
               done={notice}
               onOpen={onOpen}
               onDeleted={() => {
-                setFocusRound((round) => round + 1);
+                latestRound.current += 1;
+                setFocusRound(latestRound.current);
                 overview.reload();
               }}
             />

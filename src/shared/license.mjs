@@ -2,7 +2,10 @@
 // @ts-check
 // Every srcplugins app is paid via Atlassian. Each entry point of a paid app calls `licensed`
 // with the app context Forge reports on the server (`getAppContext()`), never anything a client
-// sent, and refuses with the plugin's own message when it answers false.
+// sent, and refuses with the plugin's own message when it answers false. An app with no backend
+// calls it in the browser, on the license in the context Forge gives the UI, before its first
+// read; that is allowed only where a bypass unlocks nothing the viewer couldn't already read:
+// read scopes only, no storage or egress (Forge standards; `check-plugin` refuses the rest).
 
 /**
  * A license object decides, and a trial is an active license. Forge gives development and staging
